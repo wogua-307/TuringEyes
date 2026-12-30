@@ -15,7 +15,15 @@ export class OCRHistoryManager {
   private static readonly KEY_RECORDS = 'records'
   private static readonly DIR_NAME = 'ocr_history_images'
 
-  static async saveRecord(context: common.UIAbilityContext, imageUri: string, text: string): Promise<void> {
+  private static pendingSave: Promise<void> = Promise.resolve()
+
+  static saveRecord(context: common.UIAbilityContext, imageUri: string, text: string): Promise<void> {
+    OCRHistoryManager.pendingSave = OCRHistoryManager.pendingSave.then(() =>
+      OCRHistoryManager.writeRecord(context, imageUri, text))
+    return OCRHistoryManager.pendingSave
+  }
+
+  private static async writeRecord(context: common.UIAbilityContext, imageUri: string, text: string): Promise<void> {
     try {
       const timestamp = Date.now()
       const id = `${timestamp}`
@@ -23,22 +31,16 @@ export class OCRHistoryManager {
       // 1. Save Image to sandbox
       const filesDir = context.filesDir
       const targetDir = `${filesDir}/${OCRHistoryManager.DIR_NAME}`
-      if (!fs.accessSync(targetDir)) {
-        fs.mkdirSync(targetDir)
+      if (!await fs.access(targetDir)) {
+        await fs.mkdir(targetDir)
       }
-      const targetPath = `${targetDir}/${id}.jpg`
-      
-      // Copy or write file
-      const file = fs.openSync(imageUri, fs.OpenMode.READ_ONLY)
-      const dest = fs.openSync(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE)
-      
-      const stat = fs.statSync(file.fd)
-      const buf = new ArrayBuffer(stat.size)
-      fs.readSync(file.fd, buf)
-      fs.writeSync(dest.fd, buf)
-      
-      fs.closeSync(file.fd)
-      fs.closeSync(dest.fd)
+      const targetPath: string = `${targetDir}/${id}.jpg`
+      const file: fs.File = await fs.open(imageUri, fs.OpenMode.READ_ONLY)
+      try {
+        await fs.copyFile(file.fd, targetPath)
+      } finally {
+        await fs.close(file)
+      }
 
       // 2. Save Metadata
       const record: OCRRecord = {
@@ -63,6 +65,7 @@ export class OCRHistoryManager {
 
   static async getRecords(context: common.UIAbilityContext): Promise<OCRRecord[]> {
     try {
+      await OCRHistoryManager.pendingSave
       const prefs = await preferences.getPreferences(context, OCRHistoryManager.PREF_NAME)
       const json = await prefs.get(OCRHistoryManager.KEY_RECORDS, '[]') as string
       return JSON.parse(json) as OCRRecord[]
@@ -73,6 +76,7 @@ export class OCRHistoryManager {
 
   static async clearHistory(context: common.UIAbilityContext): Promise<void> {
     try {
+       await OCRHistoryManager.pendingSave
        const prefs = await preferences.getPreferences(context, OCRHistoryManager.PREF_NAME)
        await prefs.delete(OCRHistoryManager.KEY_RECORDS)
        await prefs.flush()
